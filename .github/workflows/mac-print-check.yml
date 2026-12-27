@@ -1,0 +1,51 @@
+# Prints map sheets to PDF from Safari on a GitHub Mac, so their size can be measured before a release goes out.
+# Manual only. The sheets and the check's own files come from a DRAFT release of this repo and must match the sha256 it is
+# dispatched with. The PDFs go back into that draft. Only the two steps that read and write the draft get the token.
+name: mac-print-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "The draft release holding print-check.zip, e.g. windows-check-0.1.19"
+        required: true
+      sha256:
+        description: "The sha256 of print-check.zip"
+        required: true
+
+permissions:
+  contents: write   # a draft release can only be read with this; the results are added to the same draft
+
+concurrency:
+  group: mac-print-check
+  cancel-in-progress: false
+
+jobs:
+  print:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DRAFT: ${{ inputs.draft }}
+      SHA: ${{ inputs.sha256 }}
+    steps:
+      - name: Fetch the check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT" =~ ^windows-check-[0-9.]+$ ]] && [[ "$SHA" =~ ^[0-9a-f]{64}$ ]]
+          [ "$(gh release view "$DRAFT" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]
+          cd "$RUNNER_TEMP"; gh release download "$DRAFT" -R "$GITHUB_REPOSITORY" -p print-check.zip
+          echo "$SHA  print-check.zip" | shasum -a 256 -c -; mkdir check; unzip -q print-check.zip -d check
+      - name: Print the sheets
+        id: print
+        run: |
+          set -euo pipefail
+          swiftc -O "$RUNNER_TEMP/check/ax.swift" -o "$RUNNER_TEMP/ax"; OUT="$RUNNER_TEMP/out" python3 -u "$RUNNER_TEMP/check/safari.py"
+      - name: Put the PDFs into the draft
+        if: ${{ !cancelled() && steps.print.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"; zip -qr "result-print-$GITHUB_RUN_ID.zip" out; gh release upload "$DRAFT" "result-print-$GITHUB_RUN_ID.zip" -R "$GITHUB_REPOSITORY"
